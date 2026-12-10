@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-10
+
+### Changed
+- Restrict the npm package to runtime files, defaults and documentation, aligning the published contents with the Git release.
+
 ## [2.0.0] - 2026-12-10
 
 ### Fixed
