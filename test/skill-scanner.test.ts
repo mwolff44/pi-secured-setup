@@ -2,6 +2,7 @@
  * Unit tests for lib/skill-scanner.ts — migration and key handling
  */
 import { describe, it, beforeEach, afterEach } from "node:test";
+import type { ExtensionAPI, SlashCommandInfo } from "@earendil-works/pi-coding-agent";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync, rmSync, existsSync, statSync, readFileSync } from "node:fs";
 import { resolve, join, dirname } from "node:path";
@@ -12,6 +13,8 @@ import {
 	_setApprovalsFileForTest,
 	generateAlerts,
 	runApprovalFlow,
+	getSkillStatus,
+	registerSkillScanner,
 } from "../lib/skill-scanner.js";
 import type {
 	SkillApprovalsDb,
@@ -20,7 +23,7 @@ import type {
 	SkillScannerContext,
 } from "../lib/skill-scanner.js";
 import { sha256 } from "../lib/utils.js";
-import { _setAuditFileForTest } from "../lib/audit.js";
+import { _setAuditFileForTest, registerAuditCommand, setSkillStatusFn } from "../lib/audit.js";
 
 function makeDb(skills: SkillApprovalsDb["skills"] = {}): SkillApprovalsDb {
 	return { version: 1, skills };
@@ -318,6 +321,127 @@ describe("generateAlerts — skipped vs denied vs approved", () => {
 		const alerts = generateAlerts([skill], db);
 		assert.equal(alerts.length, 1);
 		assert.equal(alerts[0].type, "changed", "hash mismatch wins over status → 'changed'");
+	});
+});
+
+// ── Dashboard: Pi's loaded skill commands, not historical approvals ──
+
+describe("skill dashboard status", () => {
+	let tempDir: string;
+	let previousApprovalsFile: string;
+	let previousAuditFile: string;
+
+	beforeEach(() => {
+		tempDir = resolve(tmpdir(), `pi-skill-dashboard-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+		mkdirSync(tempDir, { recursive: true });
+		previousApprovalsFile = _setApprovalsFileForTest(join(tempDir, "skill-approvals.json"));
+		previousAuditFile = _setAuditFileForTest(join(tempDir, "audit.jsonl"));
+	});
+
+	afterEach(() => {
+		setSkillStatusFn(null);
+		_setApprovalsFileForTest(previousApprovalsFile);
+		_setAuditFileForTest(previousAuditFile);
+		rmSync(tempDir, { recursive: true, force: true });
+	});
+
+	function command(path: string, source: SlashCommandInfo["source"] = "skill", origin: "package" | "top-level" = "top-level"): SlashCommandInfo {
+		return {
+			name: source === "skill" ? `skill:${dirname(path).split("/").at(-1)}` : "security",
+			source,
+			sourceInfo: { path, source: origin === "package" ? "npm:example" : "local", scope: "user", origin },
+		};
+	}
+
+	function approval(path: string, hash: string, status: "approved" | "denied" | "skipped" = "approved"): SkillApprovalsDb["skills"][string] {
+		return { path, hash, status, approvedAt: status === "approved" ? "2025-01-01" : null, source: "test" };
+	}
+
+	it("excludes old approvals, missing files and non-skill commands", () => {
+		const live = createSkill(tempDir, "live", "# live");
+		const missing = join(tempDir, "missing", "SKILL.md");
+		saveApprovals(makeDb({
+			[live.skill.skillMdPath]: approval(live.skill.skillMdPath, live.hash),
+			[missing]: approval(missing, "sha256:old"),
+			[join(tempDir, "historical", "SKILL.md")]: approval(join(tempDir, "historical", "SKILL.md"), "sha256:old"),
+		}));
+		assert.deepEqual(getSkillStatus([
+			command(live.skill.skillMdPath), command(missing), command(live.skill.skillMdPath, "extension"),
+		]), { total: 1, approved: 1, pending: 0, denied: 0 });
+	});
+
+	it("counts package skills using Pi's sourceInfo.path, including unapproved ones", () => {
+		const approved = createSkill(join(tempDir, "npm", "package-a", "skills"), "one", "# one");
+		const pending = createSkill(join(tempDir, "npm", "package-b", "skills"), "two", "# two");
+		saveApprovals(makeDb({ [approved.skill.skillMdPath]: approval(approved.skill.skillMdPath, approved.hash) }));
+		assert.deepEqual(getSkillStatus([
+			command(approved.skill.skillMdPath, "skill", "package"),
+			command(pending.skill.skillMdPath, "skill", "package"),
+		]), { total: 2, approved: 1, pending: 1, denied: 0 });
+	});
+
+	it("moves modified approvals and denials to pending on every dashboard read", () => {
+		const approved = createSkill(tempDir, "approved", "# original");
+		const denied = createSkill(tempDir, "denied", "# denied");
+		const skipped = createSkill(tempDir, "skipped", "# skipped");
+		const commands = [command(approved.skill.skillMdPath), command(denied.skill.skillMdPath), command(skipped.skill.skillMdPath)];
+		saveApprovals(makeDb({
+			[approved.skill.skillMdPath]: approval(approved.skill.skillMdPath, approved.hash),
+			[denied.skill.skillMdPath]: approval(denied.skill.skillMdPath, denied.hash, "denied"),
+			[skipped.skill.skillMdPath]: approval(skipped.skill.skillMdPath, skipped.hash, "skipped"),
+		}));
+		assert.deepEqual(getSkillStatus(commands), { total: 3, approved: 1, pending: 1, denied: 1 });
+		writeFileSync(approved.skill.skillMdPath, "# modified");
+		writeFileSync(denied.skill.skillMdPath, "# modified");
+		assert.deepEqual(getSkillStatus(commands), { total: 3, approved: 0, pending: 3, denied: 0 });
+	});
+
+	it("discovers loaded package skills at startup and in the review command without duplicate prompts", async () => {
+		const pkg = createSkill(join(tempDir, "npm", "pkg", "skills"), "pkg-skill", "# package");
+		const local = createSkill(join(tempDir, ".pi", "skills"), "local-skill", "# local");
+		const commands = [command(pkg.skill.skillMdPath, "skill", "package"), command(pkg.skill.skillMdPath, "skill", "package"), command(local.skill.skillMdPath), command(join(tempDir, "missing", "SKILL.md")), command(join(tempDir, "ignored"), "extension")];
+		let start: ((event: unknown, ctx: SkillScannerContext) => Promise<void>) | undefined;
+		let review: ((args: string, ctx: SkillScannerContext) => Promise<void>) | undefined;
+		const pi = {
+			getCommands: () => commands,
+			on(_name: string, handler: typeof start) { start = handler; },
+			registerCommand(name: string, options: { handler: typeof review }) { if (name === "security:skills") review = options.handler; },
+		} as unknown as ExtensionAPI;
+		registerSkillScanner(pi, () => ({ cwd: tempDir }) as never);
+		registerAuditCommand(pi, {} as never);
+		const { ctx, calls } = makeMockCtx("Approve");
+		ctx.cwd = tempDir;
+		await start!({}, ctx);
+		assert.equal(calls.select.filter((call) => call.title.includes(`Path: ${pkg.skill.skillMdPath}`)).length, 1);
+		assert.equal(calls.select.filter((call) => call.title.includes(`Path: ${local.skill.skillMdPath}`)).length, 1);
+		assert.deepEqual(getSkillStatus(commands), { total: 2, approved: 2, pending: 0, denied: 0 });
+		calls.select.length = 0;
+		await start!({}, ctx);
+		assert.equal(calls.select.length, 0);
+		await review!("", ctx);
+		assert.equal(calls.select.filter((call) => call.title.includes(`Path: ${pkg.skill.skillMdPath}`)).length, 1);
+		assert.equal(calls.select.filter((call) => call.title.includes(`Path: ${local.skill.skillMdPath}`)).length, 1);
+		assert.ok(calls.select.some((call) => call.title.includes("Source: npm:example")));
+	});
+
+	it("wires the live Pi command list into /security dashboard", async () => {
+		const pkg = createSkill(join(tempDir, "npm", "pkg", "skills"), "pkg-skill", "# package");
+		const captured: { handler?: (args: string, ctx: { ui: { notify: (message: string) => void } }) => Promise<void> } = {};
+		const commands = [command(pkg.skill.skillMdPath, "skill", "package")];
+		const pi = {
+			getCommands: () => commands,
+			on() {},
+			registerCommand(name: string, options: { handler: typeof captured.handler }) {
+				if (name === "security") captured.handler = options.handler;
+			},
+		} as unknown as ExtensionAPI;
+		registerAuditCommand(pi, {} as never);
+		registerSkillScanner(pi, () => ({} as never));
+		const messages: string[] = [];
+		assert.ok(captured.handler);
+		await captured.handler!("", { ui: { notify: (message) => messages.push(message) } });
+		assert.match(messages[0], /Skill status \(1 loaded\):/);
+		assert.match(messages[0], /0 approved, ⚠️ 1 pending, 🚫 0 denied/);
 	});
 });
 

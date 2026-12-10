@@ -1019,7 +1019,7 @@ function formatVerifyReport(results: FileVerification[]): string {
  * Module-level reference to skill status function.
  * Set by the skill scanner when it loads, consumed by the dashboard.
  */
-let _getSkillStatus: (() => { approved: number; pending: number; denied: number }) | null = null;
+let _getSkillStatus: (() => { total: number; approved: number; pending: number; denied: number }) | null = null;
 
 /**
  * Called by skill-scanner.ts to register its status function.
@@ -1059,7 +1059,7 @@ function formatDashboard(): string {
 		try {
 			const skillStatus = _getSkillStatus();
 			lines.push("");
-			lines.push("Skill status:");
+			lines.push(`Skill status (${skillStatus.total} loaded):`);
 			lines.push(`  ✅ ${skillStatus.approved} approved, ⚠️ ${skillStatus.pending} pending, 🚫 ${skillStatus.denied} denied`);
 		} catch {
 			// ignore
@@ -1110,7 +1110,7 @@ export function registerAuditCommand(pi: ExtensionAPI, _config: Config): void {
 		description: "Re-trigger skill approval flow for all pending/unapproved skills",
 		handler: async (_args, ctx) => {
 			const { triggerSkillReview } = await import("./skill-scanner.js");
-			await triggerSkillReview(ctx);
+			await triggerSkillReview(ctx, pi.getCommands());
 		},
 	});
 
@@ -1123,7 +1123,7 @@ export function registerAuditCommand(pi: ExtensionAPI, _config: Config): void {
 			}
 			const skillName = args.trim();
 			const { trustSkill } = await import("./skill-scanner.js");
-			const result = trustSkill(skillName);
+			const result = trustSkill(skillName, pi.getCommands());
 			if (result.ok) {
 				ctx.ui.notify(`✅ ${result.message}`, "info");
 			} else {
