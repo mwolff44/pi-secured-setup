@@ -396,6 +396,34 @@ describe("skill dashboard status", () => {
 		assert.deepEqual(getSkillStatus(commands), { total: 3, approved: 0, pending: 3, denied: 0 });
 	});
 
+	it("discovers loaded package skills at startup and in the review command without duplicate prompts", async () => {
+		const pkg = createSkill(join(tempDir, "npm", "pkg", "skills"), "pkg-skill", "# package");
+		const local = createSkill(join(tempDir, ".pi", "skills"), "local-skill", "# local");
+		const commands = [command(pkg.skill.skillMdPath, "skill", "package"), command(pkg.skill.skillMdPath, "skill", "package"), command(local.skill.skillMdPath), command(join(tempDir, "missing", "SKILL.md")), command(join(tempDir, "ignored"), "extension")];
+		let start: ((event: unknown, ctx: SkillScannerContext) => Promise<void>) | undefined;
+		let review: ((args: string, ctx: SkillScannerContext) => Promise<void>) | undefined;
+		const pi = {
+			getCommands: () => commands,
+			on(_name: string, handler: typeof start) { start = handler; },
+			registerCommand(name: string, options: { handler: typeof review }) { if (name === "security:skills") review = options.handler; },
+		} as unknown as ExtensionAPI;
+		registerSkillScanner(pi, () => ({ cwd: tempDir }) as never);
+		registerAuditCommand(pi, {} as never);
+		const { ctx, calls } = makeMockCtx("Approve");
+		ctx.cwd = tempDir;
+		await start!({}, ctx);
+		assert.equal(calls.select.filter((call) => call.title.includes(`Path: ${pkg.skill.skillMdPath}`)).length, 1);
+		assert.equal(calls.select.filter((call) => call.title.includes(`Path: ${local.skill.skillMdPath}`)).length, 1);
+		assert.deepEqual(getSkillStatus(commands), { total: 2, approved: 2, pending: 0, denied: 0 });
+		calls.select.length = 0;
+		await start!({}, ctx);
+		assert.equal(calls.select.length, 0);
+		await review!("", ctx);
+		assert.equal(calls.select.filter((call) => call.title.includes(`Path: ${pkg.skill.skillMdPath}`)).length, 1);
+		assert.equal(calls.select.filter((call) => call.title.includes(`Path: ${local.skill.skillMdPath}`)).length, 1);
+		assert.ok(calls.select.some((call) => call.title.includes("Source: npm:example")));
+	});
+
 	it("wires the live Pi command list into /security dashboard", async () => {
 		const pkg = createSkill(join(tempDir, "npm", "pkg", "skills"), "pkg-skill", "# package");
 		const captured: { handler?: (args: string, ctx: { ui: { notify: (message: string) => void } }) => Promise<void> } = {};

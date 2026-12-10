@@ -1110,7 +1110,7 @@ export function registerAuditCommand(pi: ExtensionAPI, _config: Config): void {
 		description: "Re-trigger skill approval flow for all pending/unapproved skills",
 		handler: async (_args, ctx) => {
 			const { triggerSkillReview } = await import("./skill-scanner.js");
-			await triggerSkillReview(ctx);
+			await triggerSkillReview(ctx, pi.getCommands());
 		},
 	});
 
@@ -1123,7 +1123,7 @@ export function registerAuditCommand(pi: ExtensionAPI, _config: Config): void {
 			}
 			const skillName = args.trim();
 			const { trustSkill } = await import("./skill-scanner.js");
-			const result = trustSkill(skillName);
+			const result = trustSkill(skillName, pi.getCommands());
 			if (result.ok) {
 				ctx.ui.notify(`✅ ${result.message}`, "info");
 			} else {

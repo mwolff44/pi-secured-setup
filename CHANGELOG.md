@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Raised the minimum supported Pi peer dependencies (`pi-ai`, `pi-coding-agent`, `pi-tui`) from 1.6.0 to 1.9.0. The lockfile also updates their transitive dependencies, including `cross-spawn` 7.0.6 → 7.1.2, resolving the critical npm audit finding. Pi 1.9.0 still requires Node >=22.19.0. See `docs/pi-1.9.0-migration-analysis.md` for verification and remaining limitations.
+
 ## [1.3.0] - 2026-11-21
 
 ### Added

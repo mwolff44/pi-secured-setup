@@ -104,8 +104,8 @@ function ensureApprovalsFileMode(): void {
  * Discovers all skills and re-keys any entry whose key matches a skill name
  * but differs from the skill's path.
  */
-export function migrateNameBasedKeys(db: SkillApprovalsDb, cwd: string): SkillApprovalsDb {
-	const skills = discoverAllSkills(cwd);
+export function migrateNameBasedKeys(db: SkillApprovalsDb, cwd: string, commands: SlashCommandInfo[] = []): SkillApprovalsDb {
+	const skills = discoverAllSkills(cwd, commands);
 	const migrated = { ...db.skills };
 	let changed = false;
 
@@ -183,7 +183,7 @@ function discoverSkillsInDir(dir: string, sourceLabel: string): DiscoveredSkill[
 /**
  * Discover all skills across all standard directories.
  */
-function discoverAllSkills(cwd: string): DiscoveredSkill[] {
+function discoverAllSkills(cwd: string, commands: SlashCommandInfo[] = []): DiscoveredSkill[] {
 	const skills: DiscoveredSkill[] = [];
 
 	// Global skill directories
@@ -193,6 +193,21 @@ function discoverAllSkills(cwd: string): DiscoveredSkill[] {
 	// Project-local skill directories (cwd only, no ancestor walking)
 	skills.push(...discoverSkillsInDir(resolve(cwd, ".pi/skills"), ".pi/skills/"));
 	skills.push(...discoverSkillsInDir(resolve(cwd, ".agents/skills"), ".agents/skills/"));
+
+	// Keep standard directory discoveries, then add Pi's loaded skills (including
+	// package and explicitly configured paths), deduplicated by approval key.
+	const seen = new Set(skills.map((skill) => skill.skillMdPath));
+	for (const command of commands) {
+		if (command.source !== "skill") continue;
+		const path = command.sourceInfo.path;
+		if (seen.has(path)) continue;
+		seen.add(path);
+		skills.push({
+			name: command.name.replace(/^skill:/, ""),
+			skillMdPath: path,
+			source: command.sourceInfo.source,
+		});
+	}
 
 	return skills;
 }
@@ -433,13 +448,13 @@ export async function runApprovalFlow(
  * Trust a skill by name — persist approval to config.
  * Called by the `/security:trust` command.
  */
-export function trustSkill(skillName: string): { ok: boolean; message: string } {
+export function trustSkill(skillName: string, commands: SlashCommandInfo[] = []): { ok: boolean; message: string } {
 	if (!/^[a-zA-Z0-9_-]+$/.test(skillName)) {
 		return { ok: false, message: "Skill name must be alphanumeric with hyphens/underscores." };
 	}
 
 	// Find the skill across all directories
-	const allSkills = discoverAllSkills(process.cwd());
+	const allSkills = discoverAllSkills(process.cwd(), commands);
 	const skill = allSkills.find((s) => s.name === skillName);
 
 	if (!skill) {
@@ -455,7 +470,7 @@ export function trustSkill(skillName: string): { ok: boolean; message: string } 
 
 	const currentHash = "sha256:" + sha256(content);
 	let db = loadApprovals();
-	db = migrateNameBasedKeys(db, process.cwd());
+	db = migrateNameBasedKeys(db, process.cwd(), commands);
 
 	db.skills[skill.skillMdPath] = {
 		path: skill.skillMdPath,
@@ -536,9 +551,10 @@ export function registerSkillScanner(
 
 	pi.on("session_start", async (_event, ctx) => {
 		const config = getConfig();
-		const skills = discoverAllSkills(config.cwd);
+		const commands = pi.getCommands();
+		const skills = discoverAllSkills(config.cwd, commands);
 		let db = loadApprovals();
-		db = migrateNameBasedKeys(db, config.cwd);
+		db = migrateNameBasedKeys(db, config.cwd, commands);
 		const alerts = generateAlerts(skills, db);
 
 		if (alerts.length === 0) return; // All clean
@@ -568,11 +584,11 @@ export function registerSkillScanner(
  * Re-trigger the full skill approval flow for all skills.
  * Called by the `/security:skills` command.
  */
-export async function triggerSkillReview(ctx: SkillScannerContext): Promise<void> {
+export async function triggerSkillReview(ctx: SkillScannerContext, commands: SlashCommandInfo[] = []): Promise<void> {
 	const cwd = ctx.cwd ?? process.cwd();
-	const skills = discoverAllSkills(cwd);
+	const skills = discoverAllSkills(cwd, commands);
 	let db = loadApprovals();
-	db = migrateNameBasedKeys(db, cwd);
+	db = migrateNameBasedKeys(db, cwd, commands);
 
 	// Force review of all skills regardless of status
 	const allAlerts: SkillAlert[] = skills.map((skill) => {
