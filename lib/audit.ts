@@ -1019,7 +1019,7 @@ function formatVerifyReport(results: FileVerification[]): string {
  * Module-level reference to skill status function.
  * Set by the skill scanner when it loads, consumed by the dashboard.
  */
-let _getSkillStatus: (() => { approved: number; pending: number; denied: number }) | null = null;
+let _getSkillStatus: (() => { total: number; approved: number; pending: number; denied: number }) | null = null;
 
 /**
  * Called by skill-scanner.ts to register its status function.
@@ -1059,7 +1059,7 @@ function formatDashboard(): string {
 		try {
 			const skillStatus = _getSkillStatus();
 			lines.push("");
-			lines.push("Skill status:");
+			lines.push(`Skill status (${skillStatus.total} loaded):`);
 			lines.push(`  ✅ ${skillStatus.approved} approved, ⚠️ ${skillStatus.pending} pending, 🚫 ${skillStatus.denied} denied`);
 		} catch {
 			// ignore

@@ -10,7 +10,7 @@
  * ADR-0004: Only SKILL.md is hashed. Supporting scripts are covered
  * by the bash Guard.
  */
-import type { ExtensionAPI, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionUIContext, SlashCommandInfo } from "@earendil-works/pi-coding-agent";
 import { existsSync, readFileSync, writeFileSync, readdirSync, statSync, mkdirSync, chmodSync } from "node:fs";
 import { resolve, join, dirname } from "node:path";
 import { homedir } from "node:os";
@@ -480,27 +480,43 @@ export function trustSkill(skillName: string): { ok: boolean; message: string } 
 // ── Skill counts for dashboard ────────────────────────────────────────
 
 export interface SkillStatusSummary {
+	total: number;
 	approved: number;
 	pending: number;
 	denied: number;
 }
 
 /**
- * Get skill approval status counts.
+ * Count Pi's currently available skills, not historical approval records.
+ * Pi supplies the canonical source path (including package skills) via
+ * sourceInfo.path. Missing/unreadable files are excluded; a changed file
+ * cannot inherit an approval or refusal for its previous SKILL.md hash.
  */
-export function getSkillStatus(): SkillStatusSummary {
+export function getSkillStatus(commands: SlashCommandInfo[]): SkillStatusSummary {
 	const db = loadApprovals();
-	let approved = 0;
-	let pending = 0;
-	let denied = 0;
+	const result: SkillStatusSummary = { total: 0, approved: 0, pending: 0, denied: 0 };
+	const seen = new Set<string>();
 
-	for (const skill of Object.values(db.skills)) {
-		if (skill.status === "approved") approved++;
-		else if (skill.status === "denied") denied++;
-		else pending++;
+	for (const command of commands) {
+		if (command.source !== "skill") continue;
+		const path = command.sourceInfo.path;
+		if (seen.has(path)) continue;
+		let content: string;
+		try {
+			content = readFileSync(path, "utf-8");
+		} catch {
+			continue;
+		}
+		seen.add(path);
+		result.total++;
+		const entry = db.skills[path];
+		if (!entry || entry.hash !== "sha256:" + sha256(content)) result.pending++;
+		else if (entry.status === "approved") result.approved++;
+		else if (entry.status === "denied") result.denied++;
+		else result.pending++;
 	}
 
-	return { approved, pending, denied };
+	return result;
 }
 
 // ── Scanner registration ──────────────────────────────────────────────
@@ -516,7 +532,7 @@ export function registerSkillScanner(
 	getConfig: () => Config,
 ): void {
 	// Register skill status function for the dashboard
-	setSkillStatusFn(getSkillStatus);
+	setSkillStatusFn(() => getSkillStatus(pi.getCommands()));
 
 	pi.on("session_start", async (_event, ctx) => {
 		const config = getConfig();
