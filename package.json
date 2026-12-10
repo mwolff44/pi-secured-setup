@@ -5,6 +5,12 @@
   "keywords": [
     "pi-package"
   ],
+  "files": [
+    "defaults/",
+    "extensions/",
+    "lib/",
+    "CHANGELOG.md"
+  ],
   "pi": {
     "extensions": [
       "extensions"
